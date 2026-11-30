@@ -5,7 +5,7 @@ buildarch=8
 pkgbase=linux-rockchip-z96a
 pkgname=linux-rockchip-z96a
 pkgver=6.1.172
-pkgrel=20
+pkgrel=21
 pkgdesc='Rockchip BSP Linux kernel with built-in RKNPU support for Sunniwell Z96A'
 arch=('aarch64')
 url='https://github.com/Sakurapainting/rockchip-linux-kernel'
@@ -51,7 +51,7 @@ sha256sums=('SKIP'
             '436c5dfedd6cb5edba1803426bf6d451cd4b70d5229701f5bdbe2c4c7529ea5b'
             'f057c1c469e440701fc2b1779c615bfd26050f2d086fe4d0aaeb09f20c2f1b5a'
             'a768e5041d240ccc341269c6172fb25545f3cfd2a5ddc500f11a50290f045239'
-            'e16b8ebee24ef1d185e12aec3f4bf55963dc4bc0c0abfbf9765dc13bf785c212'
+            'e5beaa0bd0e62743fd0660a4d16ec8f84dd402e60f0fcad9f78ff04a92140fa4'
             '0838a9323f1750a47786b30349b3de1cd5a52e438cd2c26e21fe08546314cf13'
             '2d941ef5785d3ac462288055accfb1c7ba2b3d4893e2fbad5d78b6d0b72b9571')
 

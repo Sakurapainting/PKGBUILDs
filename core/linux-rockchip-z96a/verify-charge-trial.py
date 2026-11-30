@@ -44,7 +44,7 @@ static int ntc_mv, bad_reg, bad_write;
 static unsigned long jiffies, read_delay_ms;
 static bool z96a, fail_ntc, wrong_wdt;
 static int nr_writes;
-static unsigned int history[256];
+static unsigned int history[512];
 struct regmap { unsigned int regs[256]; };
 static int regmap_read(struct regmap *m, unsigned int reg, unsigned int *v) {
     if ((int)reg == bad_reg) return -5;
@@ -114,10 +114,35 @@ static void stopped(void) {
     int writes = nr_writes;
     sc8886_trial_poll(&m); assert(nr_writes == writes);
 }
+static void test_longer(unsigned int duration) {
+    charge_trial_seconds = duration;
+    setup(); running(); assert(m.trial_end - m.trial_start == duration * 1000UL);
+    m.current_ua = 128000;
+    for (; jiffies < m.trial_end; jiffies += 1000) {
+        sc8886_trial_poll(&m);
+        assert(m.trial == SC8886_TRIAL_ACTIVE && history[nr_writes - 1] == history[1]);
+    }
+    assert(nr_writes == (int)duration + 1);
+    stopped(); assert(nr_writes == (int)duration + 2);
+    setup(); running();
+    jiffies = m.trial_start + 4999; sc8886_trial_poll(&m); assert(nr_writes == 3);
+    jiffies++; stopped(); assert(nr_writes == 4);
+    setup(); running(); m.current_ua = 128000; jiffies = m.trial_end - 2; read_delay_ms = 1;
+    stopped(); assert(nr_writes == 3); /* No refresh when reads cross the deadline. */
+    setup(); running(); m.current_ua = 128000; jiffies = m.trial_end - 1000;
+    m.input_current_ua = 550000; stopped(); assert(nr_writes == 3);
+    setup(); running(); m.current_ua = 128000; jiffies = m.trial_end - 1000;
+    ntc_mv = 662; stopped(); assert(nr_writes == 3);
+    setup(); running(); m.current_ua = 128000; jiffies = m.trial_end - 1000;
+    m.status = 0; stopped(); assert(nr_writes == 3);
+    setup(); running(); m.current_ua = 128000; jiffies = m.trial_end - 1000;
+    map.regs[SC8886_CHARGE_OPTION0] &= ~SC8886_WDT_MASK;
+    stopped(); assert(nr_writes == 3);
+}
 int main(void) {
     assert(!charge_trial && charge_trial_seconds == 20 && sc8886_writeable_reg(NULL, SC8886_ADC_OPTION));
     assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
-    z96a = true; charge_trial_seconds = 120;
+    z96a = true; charge_trial_seconds = 300;
     assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
     setup(); start(); assert(!nr_writes && m.trial == SC8886_TRIAL_OFF);
     z96a = false; charge_trial_seconds = 20;
@@ -127,13 +152,16 @@ int main(void) {
     z96a = true;
     assert(sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
     assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_VOLTAGE));
-    for (unsigned int i = 0; i <= 121; i++) {
-        if (i == 20 || i == 120) continue;
+    for (unsigned int i = 0; i <= 301; i++) {
+        if (i == 20 || i == 120 || i == 300) continue;
         charge_trial_seconds = i;
         assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
         assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_OPTION0));
         setup(); start(); assert(!nr_writes && m.trial == SC8886_TRIAL_OFF);
     }
+    charge_trial_seconds = ~0U;
+    assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
+    setup(); start(); assert(!nr_writes && m.trial == SC8886_TRIAL_OFF);
     charge_trial_seconds = 20;
     setup(); m.trial = SC8886_TRIAL_OFF; start(); assert(!nr_writes);
     setup(); ntc_mv = 662; blocked();
@@ -164,23 +192,9 @@ int main(void) {
     setup(); running(); bad_write = SC8886_CHARGE_CURRENT; m.status = 0; sc8886_trial_poll(&m);
     assert(m.trial == SC8886_TRIAL_DONE && (map.regs[0] & SC8886_WDT_MASK) == SC8886_WDT_5S);
     assert(nr_writes == 3); sc8886_trial_poll(&m); assert(nr_writes == 3);
-    charge_trial_seconds = 120;
-    setup(); running(); assert(m.trial_end - m.trial_start == 120000);
-    m.current_ua = 128000;
-    for (; jiffies < m.trial_end; jiffies += 1000) {
-        sc8886_trial_poll(&m);
-        assert(m.trial == SC8886_TRIAL_ACTIVE && history[nr_writes - 1] == history[1]);
-    }
-    assert(nr_writes == 121);
-    stopped(); assert(nr_writes == 122);
-    setup(); running();
-    jiffies = m.trial_start + 4999; sc8886_trial_poll(&m); assert(nr_writes == 3);
-    jiffies++; stopped(); assert(nr_writes == 4);
-    setup(); running(); m.current_ua = 128000; jiffies = m.trial_end - 2; read_delay_ms = 1;
-    stopped(); assert(nr_writes == 3); /* No refresh when reads cross the deadline. */
-    setup(); running(); m.current_ua = 128000; jiffies = m.trial_start + 60000;
-    m.input_current_ua = 550000; stopped(); assert(nr_writes == 3);
-    puts("SC8886S charge guards, watchdog, 20/120 s expiry and stop tests passed");
+    test_longer(120);
+    test_longer(300);
+    puts("SC8886S charge guards, watchdog, 20/120/300 s expiry and stop tests passed");
 }
 '''
     enum = section(source, "enum sc8886_trial_state {", "struct sc8886_monitor {")

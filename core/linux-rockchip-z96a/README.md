@@ -67,8 +67,16 @@ selects 20 s, and other numeric durations suppress the trial. A duration alone
 does not arm charging. The current, watchdog, voltage, thermal and input
 limits remain the same. After a 5 s ADC settling period, the 120 s test also
 stops if measured battery current is not positive. Do not run it unattended or
-add either argument to a regular boot entry or release image. CI simulates
-both timeouts and guard failures; the 120 s path still needs board validation.
+add either argument to a regular boot entry or release image. The 120 s path
+was verified on hardware: positive battery ADC current throughout the test,
+zero after timeout, and the physical red charge LED lit during the trial.
+
+Release `6.1.172-21` additionally accepts `charge_trial_seconds=300` for one
+supervised five-minute run at the same 128 mA setting. The same two-argument
+opt-in, 5 s watchdog and all input, battery and temperature checks still apply;
+use only the adapter and battery from the preceding verified trial. CI simulates
+all three deadlines. The 300 s path still needs board validation and does not
+enable unattended charging.
 
 - `sc8886-ac` reports external power, charging state, fault status, and the
   chip's current and voltage limits. `online=1` is compatible with `Not charging`.
