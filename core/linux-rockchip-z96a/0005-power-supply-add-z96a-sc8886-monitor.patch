@@ -33,7 +33,7 @@ new file mode 100644
 index 0000000..0637ee3
 --- /dev/null
 +++ b/drivers/power/supply/z96a_sc8886_monitor.c
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,526 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* SC8886S telemetry and OCV estimation based on Jun Yan's Z96A bq257xx work. */
 +#include <linux/bitfield.h>
@@ -51,7 +51,9 @@ index 0000000..0637ee3
 +#define SC8886_MIN_VSYS			0x0c
 +#define SC8886_STATUS			0x20
 +#define SC8886_INPUT_CURRENT_DPM	0x24
++#define SC8886_ADC_VBUS_PSYS		0x26
 +#define SC8886_ADC_IBAT			0x28
++#define SC8886_ADC_IIN_CMPIN		0x2a
 +#define SC8886_ADC_VBAT			0x2c
 +#define SC8886_ADC_OPTION		0x3a
 +
@@ -66,6 +68,7 @@ index 0000000..0637ee3
 +#define SC8886_ADC_START		BIT(14)
 +#define SC8886_ADC_FULL_SCALE		BIT(13)
 +#define SC8886_BAT_ADC_CHANNELS		(BIT(3) | BIT(2) | BIT(0))
++#define SC8886_INPUT_ADC_CHANNELS	(BIT(6) | BIT(4))
 +#define SC8886_OCV_SAMPLES		8
 +#define SC8886_OCV_TEMP_C		20
 +#define SC8886_FULL_HYST_UV		38000
@@ -81,6 +84,9 @@ index 0000000..0637ee3
 +	unsigned int status;
 +	int status_error;
 +	int adc_error;
++	int input_adc_error;
++	int input_voltage_uv;
++	int input_current_ua;
 +	int voltage;
 +	int current_ua;
 +	int ocv_uv;
@@ -103,25 +109,58 @@ index 0000000..0637ee3
 +	.writeable_reg = sc8886_writeable_reg,
 +};
 +
-+static int sc8886_read_battery(struct sc8886_monitor *monitor)
++static int sc8886_convert(struct sc8886_monitor *monitor)
 +{
-+	unsigned int reg, vbat, ibat, i;
-+	int voltage, current_ua, ocv, sum = 0;
++	unsigned int reg, channels = SC8886_BAT_ADC_CHANNELS;
 +	int ret;
++
++	if (monitor->status & SC8886_AC_PRESENT)
++		channels |= SC8886_INPUT_ADC_CHANNELS;
 +
 +	/* One conversion; leave the charge options, limits and safety settings alone. */
 +	ret = regmap_update_bits(monitor->regmap, SC8886_ADC_OPTION,
 +				 SC8886_ADC_CONTINUOUS | SC8886_ADC_START |
-+				 SC8886_ADC_FULL_SCALE | SC8886_BAT_ADC_CHANNELS,
-+				 SC8886_ADC_START | SC8886_ADC_FULL_SCALE |
-+				 SC8886_BAT_ADC_CHANNELS);
++				 SC8886_ADC_FULL_SCALE | SC8886_BAT_ADC_CHANNELS |
++				 SC8886_INPUT_ADC_CHANNELS,
++				 SC8886_ADC_START | SC8886_ADC_FULL_SCALE | channels);
 +	if (ret)
 +		return ret;
 +
-+	ret = regmap_read_poll_timeout(monitor->regmap, SC8886_ADC_OPTION, reg,
++	return regmap_read_poll_timeout(monitor->regmap, SC8886_ADC_OPTION, reg,
 +				       !(reg & SC8886_ADC_START), 2000, 100000);
++}
++
++static int sc8886_read_input(struct sc8886_monitor *monitor)
++{
++	unsigned int vbus, iin;
++	int ret;
++
++	if (!(monitor->status & SC8886_AC_PRESENT))
++		return -ENODATA;
++
++	ret = regmap_read(monitor->regmap, SC8886_ADC_VBUS_PSYS, &vbus);
 +	if (ret)
 +		return ret;
++	ret = regmap_read(monitor->regmap, SC8886_ADC_IIN_CMPIN, &iin);
++	if (ret)
++		return ret;
++
++	/* VBUS and IIN are at 0x27 and 0x2b, the high bytes of these words. */
++	vbus = FIELD_GET(GENMASK(15, 8), vbus);
++	iin = FIELD_GET(GENMASK(15, 8), iin);
++	if (!vbus || vbus == 0xff || iin == 0xff)
++		return -ENODATA;
++	monitor->input_voltage_uv = 3200000 + vbus * 64000;
++	monitor->input_current_ua = iin * 50000;
++
++	return 0;
++}
++
++static int sc8886_read_battery(struct sc8886_monitor *monitor)
++{
++	unsigned int vbat, ibat, i;
++	int voltage, current_ua, ocv, sum = 0;
++	int ret;
 +
 +	ret = regmap_read(monitor->regmap, SC8886_ADC_VBAT, &vbat);
 +	if (ret)
@@ -283,8 +322,12 @@ index 0000000..0637ee3
 +			value->intval = POWER_SUPPLY_HEALTH_GOOD;
 +		break;
 +	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = monitor->input_adc_error ? -ENODATA : 0;
++		value->intval = monitor->input_current_ua;
++		break;
 +	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-+		ret = sc8886_get_measurement(monitor, property, value);
++		ret = monitor->input_adc_error ? -ENODATA : 0;
++		value->intval = monitor->input_voltage_uv;
 +		break;
 +	default:
 +		ret = -EINVAL;
@@ -398,9 +441,15 @@ index 0000000..0637ee3
 +			monitor->ocv_count = 0;
 +		}
 +		monitor->status = status & SC8886_STATUS_MASK;
-+		ret = sc8886_read_battery(monitor);
++		ret = sc8886_convert(monitor);
 +	}
-+	monitor->adc_error = ret;
++	if (ret) {
++		monitor->adc_error = ret;
++		monitor->input_adc_error = ret;
++		return;
++	}
++	monitor->adc_error = sc8886_read_battery(monitor);
++	monitor->input_adc_error = sc8886_read_input(monitor);
 +}
 +
 +static void sc8886_monitor_poll(struct work_struct *work)
@@ -408,13 +457,14 @@ index 0000000..0637ee3
 +	struct sc8886_monitor *monitor = container_of(to_delayed_work(work),
 +						      struct sc8886_monitor, poll);
 +	bool ac_changed, battery_changed;
-+	int status_error, adc_error, capacity, voltage, current_ua, battery_status;
++	int status_error, adc_error, input_adc_error, capacity, voltage, current_ua, battery_status;
 +	unsigned int status;
 +
 +	mutex_lock(&monitor->lock);
 +	status = monitor->status;
 +	status_error = monitor->status_error;
 +	adc_error = monitor->adc_error;
++	input_adc_error = monitor->input_adc_error;
 +	capacity = monitor->capacity;
 +	voltage = monitor->voltage;
 +	current_ua = monitor->current_ua;
@@ -424,6 +474,7 @@ index 0000000..0637ee3
 +	battery_changed = ac_changed || adc_error != monitor->adc_error ||
 +			  capacity != monitor->capacity || voltage != monitor->voltage ||
 +			  current_ua != monitor->current_ua || battery_status != sc8886_status(monitor, true);
++	ac_changed |= !!input_adc_error != !!monitor->input_adc_error;
 +	mutex_unlock(&monitor->lock);
 +
 +	if (ac_changed)
@@ -454,6 +505,7 @@ index 0000000..0637ee3
 +		return dev_err_probe(dev, ret, "cannot read charger status\n");
 +	monitor->status = status & SC8886_STATUS_MASK;
 +	monitor->adc_error = -ENODATA;
++	monitor->input_adc_error = -ENODATA;
 +	mutex_init(&monitor->lock);
 +
 +	config.drv_data = monitor;

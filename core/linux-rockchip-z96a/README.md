@@ -42,9 +42,16 @@ reported full, both charge indicators remain off.
 Release `6.1.172-17` backports the GPIO orientation switch needed by the
 HUSB311 USB-C port on the Type-C-only Z96A. It leaves the Type-C roles, power
 profiles, and charging policy unchanged.
+Release `6.1.172-18` extends the one-shot ADC sample to USB input voltage and
+current when input power is detected. This lets USB input draw be checked
+separately from battery charge current, without changing charge control.
 
 - `sc8886-ac` reports external power, charging state, fault status, and the
   chip's current and voltage limits. `online=1` is compatible with `Not charging`.
+  Since `-18`, `voltage_now` and `current_now` are the measured adapter input
+  values, not duplicated battery readings. An offline or failed input sample
+  is unavailable. `input_current_limit` is the charger's effective limit, not
+  the current rating advertised by a USB-C source.
   Detecting input power does not establish that Linux knows the negotiated
   USB-C supply type or current. That requires a working Type-C port driver.
 - `sc8886-battery` reports `capacity` (0–100), `status`, `voltage_now`,
