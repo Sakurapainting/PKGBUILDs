@@ -45,6 +45,19 @@ profiles, and charging policy unchanged.
 Release `6.1.172-18` extends the one-shot ADC sample to USB input voltage and
 current when input power is detected. This lets USB input draw be checked
 separately from battery charge current, without changing charge control.
+Release `6.1.172-19` keeps that default. It also contains a one-shot **board
+validation only** mode. Only an explicit, temporary boot argument,
+`z96a_sc8886_monitor.charge_trial=1`, authorizes that mode on this Type-C board.
+Do not add it to the installed boot entries or use it with another adapter or
+battery. The test waits for three safe samples (SC8886S identity, about 15 V input
+with low draw, a plausible low pack voltage, and a 10–38 °C NTC window inside the
+factory range), checks the existing charge-voltage and input-DPM settings, and
+then requests 128 mA for about 20 seconds. The 5 s watchdog is verified before
+applying current and is not turned off. A fault, missed telemetry, disconnect,
+suspend, reboot, or expiry disarms the test with no automatic restart. The mode
+never writes the input current limit, battery voltage limit or USB-PD policy.
+The driver/DT and simulated safety paths are verified in CI; actual charging
+and its LED/status still require hardware validation.
 
 - `sc8886-ac` reports external power, charging state, fault status, and the
   chip's current and voltage limits. `online=1` is compatible with `Not charging`.

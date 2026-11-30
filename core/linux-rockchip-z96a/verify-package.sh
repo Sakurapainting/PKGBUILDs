@@ -245,6 +245,8 @@ fi
 [[ "$(fdtget -t x "$dtb" "$(dtb_node usbc0_sw)" remote-endpoint)" == "$(dtb_phandle usb_sw_ep)" ]]
 charger=/i2c@fdd40000/charger@6b
 [[ "$(fdtget -t s "$dtb" "$charger" compatible)" == sunniwell,z96a-sc8886s-monitor ]]
+[[ "$(fdtget -t s "$dtb" "$charger" io-channel-names)" == battery-ntc ]]
+[[ "$(fdtget -t x "$dtb" "$charger" io-channels)" == "$(fdtget -t x "$dtb" /battery-thermistor io-channels)" ]]
 [[ "$(fdtget -t x "$dtb" "$charger" reg)" == 6b ]]
 [[ "$(fdtget -t x "$dtb" "$charger" monitored-battery)" == "$(dtb_phandle battery)" ]]
 [[ "$(fdtget -t x "$dtb" "$charger" sunniwell,usb-input)" == "$(dtb_phandle husb311)" ]]

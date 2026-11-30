@@ -45,11 +45,13 @@ files=(
   0005-power-supply-add-z96a-sc8886-monitor.patch
   0006-rtw88-sdio-allow-board-to-disable-deep-lps.patch
   0007-usb-typec-backport-gpio-sbu-mux.patch
+  0008-power-supply-add-z96a-sc8886-charge-trial.patch
   linux-rtw88-v6.4.tar.xz
   rk3568-sunniwell-z96a-typec-board.dtsi
   rk3568-sunniwell-z96a-typec-bsp61.dts
   z96a-bsp61.config linux-rockchip-z96a.preset
   99-z96a-bsp-keyboard.hwdb
+  verify-charge-trial.py
   verify-edp-planes.sh verify-install.sh verify-npu-power.sh verify-package.sh
 )
 git -C "$package_source" ls-files --error-unmatch -- "${files[@]}" >/dev/null

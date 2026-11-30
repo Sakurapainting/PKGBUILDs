@@ -235,6 +235,9 @@
 		compatible = "sunniwell,z96a-sc8886s-monitor";
 		reg = <0x6b>;
 		monitored-battery = <&battery>;
+		/* For optional charging safety checks; normal boots only sample telemetry. */
+		io-channels = <&saradc 4>;
+		io-channel-names = "battery-ntc";
 		/* Status only: do not make the Type-C controller a regulator supplier. */
 		sunniwell,usb-input = <&husb311>;
 	};

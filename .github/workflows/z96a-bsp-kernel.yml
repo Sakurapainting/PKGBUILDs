@@ -63,6 +63,11 @@ jobs:
             HOME=/home/builder /usr/bin/bash /work/core/linux-rockchip-z96a/export-patches.sh \
             /work/core/linux-rockchip-z96a /work/core/linux-rockchip-z96a/src/rockchip-linux-kernel /work/dist
 
+      - name: Simulate the opt-in charger safety guards
+        run: >-
+          python3 core/linux-rockchip-z96a/verify-charge-trial.py
+          core/linux-rockchip-z96a/src/rockchip-linux-kernel/drivers/power/supply/z96a_sc8886_monitor.c
+
       - name: Build pinned BSP kernel package
         run: |
           sudo chroot "$ALARM_ROOT" /usr/bin/runuser -u builder -- env \
