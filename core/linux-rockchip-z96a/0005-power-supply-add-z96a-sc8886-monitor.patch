@@ -196,7 +196,7 @@ index 0000000..0637ee3
 +	return 0;
 +}
 +
-+/* TCPM may be absent or not acting as a power sink (e.g. on barrel DC). */
++/* TCPM may be absent or may not report an active sink contract yet. */
 +static int sc8886_get_usb_type(struct power_supply *supply)
 +{
 +	union power_supply_propval value;

@@ -44,6 +44,7 @@ files=(
   0004-rtw88-sdio-use-indirect-io-before-power-on.patch
   0005-power-supply-add-z96a-sc8886-monitor.patch
   0006-rtw88-sdio-allow-board-to-disable-deep-lps.patch
+  0007-usb-typec-backport-gpio-sbu-mux.patch
   linux-rtw88-v6.4.tar.xz
   rk3568-sunniwell-z96a-typec-board.dtsi
   rk3568-sunniwell-z96a-typec-bsp61.dts
@@ -64,6 +65,7 @@ git -C "$kernel_tree" add -N -f -- \
   arch/arm64/boot/dts/rockchip/rk3568-sunniwell-z96a-typec-board.dtsi \
   arch/arm64/boot/dts/rockchip/rk3568-sunniwell-z96a-typec-bsp61.dts \
   drivers/power/supply/z96a_sc8886_monitor.c \
+  drivers/usb/typec/mux/gpio-sbu-mux.c \
   drivers/net/wireless/realtek/rtw88 z96a-bsp61.config localversion.10-pkgrel
 git -C "$kernel_tree" diff --no-ext-diff --binary HEAD > "$bundle/bsp-to-z96a.patch"
 test -s "$bundle/bsp-to-z96a.patch"

@@ -57,6 +57,9 @@ for symbol in \
   CONFIG_SND_SOC_ROCKCHIP_PDM=y \
   CONFIG_LEDS_GPIO=y \
   CONFIG_LEDS_TRIGGERS=y \
+  CONFIG_TYPEC_HUSB311=y \
+  CONFIG_TYPEC_MUX_GPIO_SBU=y \
+  CONFIG_USB_ROLE_SWITCH=y \
   CONFIG_CHARGER_Z96A_SC8886_MONITOR=y \
   CONFIG_GENERIC_ADC_THERMAL=y \
   CONFIG_DEBUG_FS=y \
@@ -230,6 +233,16 @@ for led in charging full; do
   [[ "$(fdtget -t s "$dtb" "$node" function)" == charging ]]
   [[ "$(fdtget -t s "$dtb" "$node" linux,default-trigger)" == "sc8886-battery-$led" ]]
 done
+usb_switch=$(dtb_node usb_sw)
+[[ "$(fdtget -t s "$dtb" "$usb_switch" compatible)" == 'onnn,fsusb43l10x gpio-sbu-mux' ]]
+[[ "$(fdtget -t x "$dtb" "$usb_switch" select-gpios)" == "$(dtb_phandle gpio4) 1a 0" ]]
+fdtget "$dtb" "$usb_switch" orientation-switch >/dev/null
+if fdtget -t x "$dtb" "$usb_switch" enable-gpios >/dev/null 2>&1; then
+  printf '%s\n' 'Z96A orientation switch only has a select GPIO.' >&2
+  exit 1
+fi
+[[ "$(fdtget -t x "$dtb" "$(dtb_node usb_sw_ep)" remote-endpoint)" == "$(dtb_phandle usbc0_sw)" ]]
+[[ "$(fdtget -t x "$dtb" "$(dtb_node usbc0_sw)" remote-endpoint)" == "$(dtb_phandle usb_sw_ep)" ]]
 charger=/i2c@fdd40000/charger@6b
 [[ "$(fdtget -t s "$dtb" "$charger" compatible)" == sunniwell,z96a-sc8886s-monitor ]]
 [[ "$(fdtget -t x "$dtb" "$charger" reg)" == 6b ]]

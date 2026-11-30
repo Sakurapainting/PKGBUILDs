@@ -39,11 +39,14 @@ charge indicators to the `sc8886-battery-charging` and `sc8886-battery-full`
 power-supply triggers. This does not enable charging or change the white work
 LED. With external power connected but the battery neither charging nor
 reported full, both charge indicators remain off.
+Release `6.1.172-17` backports the GPIO orientation switch needed by the
+HUSB311 USB-C port on the Type-C-only Z96A. It leaves the Type-C roles, power
+profiles, and charging policy unchanged.
 
 - `sc8886-ac` reports external power, charging state, fault status, and the
   chip's current and voltage limits. `online=1` is compatible with `Not charging`.
-  The USB supply type is only known if the Type-C controller reports an active
-  input. A barrel adapter does not identify a USB supply.
+  Detecting input power does not establish that Linux knows the negotiated
+  USB-C supply type or current. That requires a working Type-C port driver.
 - `sc8886-battery` reports `capacity` (0–100), `status`, `voltage_now`,
   `current_now` (positive charging, negative discharging) and `voltage_ocv`.
   Capacity is an estimate from averaged open-circuit voltage, using the Z96A's
