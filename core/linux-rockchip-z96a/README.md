@@ -32,6 +32,8 @@ Release `6.1.172-14` ports the Z96A ADC fuel-gauge telemetry from Jun Yan's
 and [board battery profile](https://github.com/yjun123/linux/commit/e3e894e3c49535340b1a270785fbae403134b3d7).
 The BSP driver starts one-shot voltage and current conversions on the SC8886S;
 it does not write the charge limits, watchdog, charge enable or USB-PD settings.
+Release `6.1.172-15` makes the optional Type-C telemetry link non-blocking so
+the battery and adapter are reported even when the HUSB311 does not bind.
 
 - `sc8886-ac` reports external power, charging state, fault status, and the
   chip's current and voltage limits. `online=1` is compatible with `Not charging`.

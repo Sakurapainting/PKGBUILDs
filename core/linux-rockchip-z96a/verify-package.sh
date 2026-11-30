@@ -225,7 +225,11 @@ charger=/i2c@fdd40000/charger@6b
 [[ "$(fdtget -t s "$dtb" "$charger" compatible)" == sunniwell,z96a-sc8886s-monitor ]]
 [[ "$(fdtget -t x "$dtb" "$charger" reg)" == 6b ]]
 [[ "$(fdtget -t x "$dtb" "$charger" monitored-battery)" == "$(dtb_phandle battery)" ]]
-[[ "$(fdtget -t x "$dtb" "$charger" usb-power-supply)" == "$(dtb_phandle husb311)" ]]
+[[ "$(fdtget -t x "$dtb" "$charger" sunniwell,usb-input)" == "$(dtb_phandle husb311)" ]]
+if fdtget "$dtb" "$charger" usb-power-supply >/dev/null 2>&1; then
+  printf '%s\n' 'Optional Type-C telemetry must not create a regulator dependency.' >&2
+  exit 1
+fi
 [[ "$(fdtget -t s "$dtb" /battery compatible)" == simple-battery ]]
 [[ "$(fdtget -t u "$dtb" /battery factory-internal-resistance-micro-ohms)" == 150000 ]]
 [[ "$(fdtget -t u "$dtb" /battery constant-charge-voltage-max-microvolt)" == 8404000 ]]

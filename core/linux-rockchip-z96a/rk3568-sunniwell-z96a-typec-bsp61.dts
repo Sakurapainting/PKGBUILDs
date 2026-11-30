@@ -219,7 +219,8 @@
 		compatible = "sunniwell,z96a-sc8886s-monitor";
 		reg = <0x6b>;
 		monitored-battery = <&battery>;
-		usb-power-supply = <&husb311>;
+		/* Status only: do not make the Type-C controller a regulator supplier. */
+		sunniwell,usb-input = <&husb311>;
 	};
 };
 

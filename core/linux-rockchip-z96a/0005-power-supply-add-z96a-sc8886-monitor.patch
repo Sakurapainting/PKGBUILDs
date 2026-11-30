@@ -30,7 +30,7 @@ index 5084bea..c36dded 100644
  obj-$(CONFIG_CHARGER_BQ256XX)	+= bq256xx_charger.o
 diff --git a/drivers/power/supply/z96a_sc8886_monitor.c b/drivers/power/supply/z96a_sc8886_monitor.c
 new file mode 100644
-index 0000000..50d894a
+index 0000000..0637ee3
 --- /dev/null
 +++ b/drivers/power/supply/z96a_sc8886_monitor.c
 @@ -0,0 +1,474 @@
@@ -203,7 +203,7 @@ index 0000000..50d894a
 +	struct power_supply *usb;
 +	int type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 +
-+	usb = power_supply_get_by_phandle(supply->of_node, "usb-power-supply");
++	usb = power_supply_get_by_phandle(supply->of_node, "sunniwell,usb-input");
 +	if (IS_ERR_OR_NULL(usb))
 +		return type;
 +
