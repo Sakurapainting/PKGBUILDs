@@ -3,6 +3,7 @@
 /dts-v1/;
 
 #include "rk3568-sunniwell-z96a-typec-board.dtsi"
+#include <dt-bindings/leds/common.h>
 
 /* Keep the VPLL output mux in the mode selected by the bootloader. */
 &vop {
@@ -86,6 +87,21 @@
 			gpios = <&gpio0 RK_PD3 GPIO_ACTIVE_HIGH>;
 			default-state = "on";
 			function = "power";
+		};
+
+		/* Same active-high pins as the factory DT and the mainline port. */
+		led-charging {
+			gpios = <&gpio0 RK_PD5 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_CHARGING;
+			linux,default-trigger = "sc8886-battery-charging";
+		};
+
+		led-full {
+			gpios = <&gpio0 RK_PD6 GPIO_ACTIVE_HIGH>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_CHARGING;
+			linux,default-trigger = "sc8886-battery-full";
 		};
 	};
 

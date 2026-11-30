@@ -56,6 +56,7 @@ for symbol in \
   CONFIG_SND_SOC_ES7202=y \
   CONFIG_SND_SOC_ROCKCHIP_PDM=y \
   CONFIG_LEDS_GPIO=y \
+  CONFIG_LEDS_TRIGGERS=y \
   CONFIG_CHARGER_Z96A_SC8886_MONITOR=y \
   CONFIG_GENERIC_ADC_THERMAL=y \
   CONFIG_DEBUG_FS=y \
@@ -221,6 +222,14 @@ rk809_codec=$(fdtget -t s "$dtb" /__symbols__ rk809_codec)
 [[ "$(fdtget -t u "$dtb" /pdm@fe440000 rockchip,path-map)" == '1 3 0 2' ]]
 [[ "$(fdtget -t s "$dtb" /pdm@fe440000 status)" == okay ]]
 [[ "$(fdtget -t s "$dtb" /leds/led-power default-state)" == on ]]
+for led in charging full; do
+  node=/leds/led-$led
+  if [[ "$led" == charging ]]; then pin=1d; color=1; else pin=1e; color=2; fi
+  [[ "$(fdtget -t x "$dtb" "$node" gpios)" == "$(dtb_phandle gpio0) $pin 0" ]]
+  [[ "$(fdtget -t u "$dtb" "$node" color)" == "$color" ]]
+  [[ "$(fdtget -t s "$dtb" "$node" function)" == charging ]]
+  [[ "$(fdtget -t s "$dtb" "$node" linux,default-trigger)" == "sc8886-battery-$led" ]]
+done
 charger=/i2c@fdd40000/charger@6b
 [[ "$(fdtget -t s "$dtb" "$charger" compatible)" == sunniwell,z96a-sc8886s-monitor ]]
 [[ "$(fdtget -t x "$dtb" "$charger" reg)" == 6b ]]
