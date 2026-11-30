@@ -25,6 +25,35 @@ also references this supply so the regulator is ready before the NPU IOMMU
 powers up the domain. The 600 MHz cap and the recovery entry with the NPU
 and its IOMMU disabled are unchanged.
 
+## Battery and external power
+
+Release `6.1.172-14` ports the Z96A ADC fuel-gauge telemetry from Jun Yan's
+[bq257xx fuel gauge](https://github.com/yjun123/linux/commit/e9b94461199bdab0b1640bf373395cdf39cbbee1)
+and [board battery profile](https://github.com/yjun123/linux/commit/e3e894e3c49535340b1a270785fbae403134b3d7).
+The BSP driver starts one-shot voltage and current conversions on the SC8886S;
+it does not write the charge limits, watchdog, charge enable or USB-PD settings.
+
+- `sc8886-ac` reports external power, charging state, fault status, and the
+  chip's current and voltage limits. `online=1` is compatible with `Not charging`.
+  The USB supply type is only known if the Type-C controller reports an active
+  input. A barrel adapter does not identify a USB supply.
+- `sc8886-battery` reports `capacity` (0–100), `status`, `voltage_now`,
+  `current_now` (positive charging, negative discharging) and `voltage_ocv`.
+  Capacity is an estimate from averaged open-circuit voltage, using the Z96A's
+  20 °C OCV table and fixed 150 mΩ resistance. It is not a coulomb counter.
+  A failed ADC conversion is reported as unavailable, not as 0%.
+- The separate `battery-thermal` zone reports the NTC in millidegrees Celsius.
+  Its passive trip has no cooling device and does not program the charger.
+
+```sh
+cat /sys/class/power_supply/sc8886-battery/capacity
+cat /sys/class/power_supply/sc8886-battery/uevent
+cat /sys/class/power_supply/sc8886-ac/uevent
+for zone in /sys/class/thermal/thermal_zone*; do
+  if [ "$(cat "$zone/type")" = battery-thermal ]; then cat "$zone/temp"; fi
+done
+```
+
 ## rtw88 Source Archive
 
 `linux-rtw88-v6.4.tar.xz` contains the unmodified `rtw88` source directory

@@ -7,11 +7,11 @@ index 9fb0a44..09a201d 100644
  	  Say Y to enable support for the TI BQ25700 battery charger.
  
 +config CHARGER_Z96A_SC8886_MONITOR
-+	bool "Sunniwell Z96A SC8886S charge status monitor"
-+	depends on I2C && REGMAP_I2C
++	bool "Sunniwell Z96A SC8886S power telemetry"
++	depends on I2C && REGMAP_I2C && OF
 +	help
-+	  Report adapter and charger status on the Sunniwell Z96A using
-+	  the firmware-initialized Southchip SC8886S charger.
++	  Report adapter status and ADC-based battery estimates on the
++	  Sunniwell Z96A without setting charge limits or enabling charging.
 +
  config CHARGER_BQ25890
  	tristate "TI BQ25890 battery charger driver"
@@ -30,94 +30,407 @@ index 5084bea..c36dded 100644
  obj-$(CONFIG_CHARGER_BQ256XX)	+= bq256xx_charger.o
 diff --git a/drivers/power/supply/z96a_sc8886_monitor.c b/drivers/power/supply/z96a_sc8886_monitor.c
 new file mode 100644
-index 0000000..f840a53
+index 0000000..50d894a
 --- /dev/null
 +++ b/drivers/power/supply/z96a_sc8886_monitor.c
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,474 @@
 +// SPDX-License-Identifier: GPL-2.0-only
++/* SC8886S telemetry and OCV estimation based on Jun Yan's Z96A bq257xx work. */
++#include <linux/bitfield.h>
 +#include <linux/devm-helpers.h>
 +#include <linux/i2c.h>
++#include <linux/math64.h>
 +#include <linux/module.h>
++#include <linux/mutex.h>
 +#include <linux/of.h>
 +#include <linux/power_supply.h>
 +#include <linux/regmap.h>
 +
-+#define SC8886_CHARGER_STATUS	0x20
-+#define SC8886_AC_PRESENT	BIT(15)
-+#define SC8886_FAST_CHARGE	BIT(10)
-+#define SC8886_PRE_CHARGE	BIT(9)
-+#define SC8886_STATE_MASK	(SC8886_AC_PRESENT | SC8886_FAST_CHARGE | SC8886_PRE_CHARGE)
++#define SC8886_CHARGE_CURRENT		0x02
++#define SC8886_CHARGE_VOLTAGE		0x04
++#define SC8886_MIN_VSYS			0x0c
++#define SC8886_STATUS			0x20
++#define SC8886_INPUT_CURRENT_DPM	0x24
++#define SC8886_ADC_IBAT			0x28
++#define SC8886_ADC_VBAT			0x2c
++#define SC8886_ADC_OPTION		0x3a
++
++#define SC8886_AC_PRESENT		BIT(15)
++#define SC8886_CHARGING			(BIT(10) | BIT(9))
++#define SC8886_AC_OVERVOLTAGE		BIT(7)
++#define SC8886_OVERCURRENT		(BIT(6) | BIT(5))
++#define SC8886_STATUS_MASK		(SC8886_AC_PRESENT | SC8886_CHARGING | \
++					 SC8886_AC_OVERVOLTAGE | SC8886_OVERCURRENT)
++
++#define SC8886_ADC_CONTINUOUS		BIT(15)
++#define SC8886_ADC_START		BIT(14)
++#define SC8886_ADC_FULL_SCALE		BIT(13)
++#define SC8886_BAT_ADC_CHANNELS		(BIT(3) | BIT(2) | BIT(0))
++#define SC8886_OCV_SAMPLES		8
++#define SC8886_OCV_TEMP_C		20
++#define SC8886_FULL_HYST_UV		38000
++#define SC8886_POLL_MS			2000
 +
 +struct sc8886_monitor {
 +	struct regmap *regmap;
-+	struct power_supply *supply;
++	struct power_supply *ac;
++	struct power_supply *battery;
++	struct power_supply_battery_info *info;
 +	struct delayed_work poll;
-+	unsigned int last_state;
++	struct mutex lock;
++	unsigned int status;
++	int status_error;
++	int adc_error;
++	int voltage;
++	int current_ua;
++	int ocv_uv;
++	int capacity;
++	int ocv_samples[SC8886_OCV_SAMPLES];
++	unsigned int ocv_next;
++	unsigned int ocv_count;
 +};
++
++static bool sc8886_writeable_reg(struct device *dev, unsigned int reg)
++{
++	return reg == SC8886_ADC_OPTION;
++}
 +
 +static const struct regmap_config sc8886_monitor_regmap = {
 +	.reg_bits = 8,
 +	.val_bits = 16,
 +	.val_format_endian = REGMAP_ENDIAN_LITTLE,
-+	.max_register = SC8886_CHARGER_STATUS,
++	.max_register = SC8886_ADC_OPTION,
++	.writeable_reg = sc8886_writeable_reg,
 +};
 +
-+static enum power_supply_property sc8886_monitor_props[] = {
-+	POWER_SUPPLY_PROP_ONLINE,
-+	POWER_SUPPLY_PROP_STATUS,
-+};
++static int sc8886_read_battery(struct sc8886_monitor *monitor)
++{
++	unsigned int reg, vbat, ibat, i;
++	int voltage, current_ua, ocv, sum = 0;
++	int ret;
 +
-+static int sc8886_monitor_get_property(struct power_supply *supply,
++	/* One conversion; leave the charge options, limits and safety settings alone. */
++	ret = regmap_update_bits(monitor->regmap, SC8886_ADC_OPTION,
++				 SC8886_ADC_CONTINUOUS | SC8886_ADC_START |
++				 SC8886_ADC_FULL_SCALE | SC8886_BAT_ADC_CHANNELS,
++				 SC8886_ADC_START | SC8886_ADC_FULL_SCALE |
++				 SC8886_BAT_ADC_CHANNELS);
++	if (ret)
++		return ret;
++
++	ret = regmap_read_poll_timeout(monitor->regmap, SC8886_ADC_OPTION, reg,
++				       !(reg & SC8886_ADC_START), 2000, 100000);
++	if (ret)
++		return ret;
++
++	ret = regmap_read(monitor->regmap, SC8886_ADC_VBAT, &vbat);
++	if (ret)
++		return ret;
++	vbat = FIELD_GET(GENMASK(7, 0), vbat);
++	/* Neither ADC endpoint is a plausible reading of this 2S pack. */
++	if (!vbat || vbat == 0xff)
++		return -ENODATA;
++	voltage = 2880000 + vbat * 64000;
++
++	ret = regmap_read(monitor->regmap, SC8886_ADC_IBAT, &ibat);
++	if (ret)
++		return ret;
++	if (monitor->status & SC8886_AC_PRESENT)
++		current_ua = FIELD_GET(GENMASK(14, 8), ibat) * 64000;
++	else
++		current_ua = -(int)FIELD_GET(GENMASK(6, 0), ibat) * 256000;
++
++	ocv = voltage - div_s64((s64)current_ua * monitor->info->factory_internal_resistance_uohm,
++				1000000);
++	monitor->ocv_samples[monitor->ocv_next] = ocv;
++	monitor->ocv_next = (monitor->ocv_next + 1) % SC8886_OCV_SAMPLES;
++	if (monitor->ocv_count < SC8886_OCV_SAMPLES)
++		monitor->ocv_count++;
++	for (i = 0; i < monitor->ocv_count; i++)
++		sum += monitor->ocv_samples[i];
++	monitor->ocv_uv = sum / monitor->ocv_count;
++	monitor->capacity = power_supply_batinfo_ocv2cap(monitor->info,
++							 monitor->ocv_uv, SC8886_OCV_TEMP_C);
++	monitor->voltage = voltage;
++	monitor->current_ua = current_ua;
++
++	return 0;
++}
++
++static int sc8886_status(struct sc8886_monitor *monitor, bool battery)
++{
++	if (!(monitor->status & SC8886_AC_PRESENT))
++		return POWER_SUPPLY_STATUS_DISCHARGING;
++	if (monitor->status & SC8886_CHARGING)
++		return POWER_SUPPLY_STATUS_CHARGING;
++	if (battery && !monitor->adc_error && !monitor->current_ua &&
++	    monitor->ocv_uv > monitor->info->constant_charge_voltage_max_uv - SC8886_FULL_HYST_UV)
++		return POWER_SUPPLY_STATUS_FULL;
++	return POWER_SUPPLY_STATUS_NOT_CHARGING;
++}
++
++static int sc8886_get_measurement(struct sc8886_monitor *monitor,
++				  enum power_supply_property property,
++				  union power_supply_propval *value)
++{
++	if (monitor->adc_error)
++		return -ENODATA;
++
++	switch (property) {
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		value->intval = monitor->voltage;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		value->intval = monitor->current_ua;
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
++		value->intval = monitor->ocv_uv;
++		break;
++	case POWER_SUPPLY_PROP_CAPACITY:
++		value->intval = monitor->capacity;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++/* TCPM may be absent or not acting as a power sink (e.g. on barrel DC). */
++static int sc8886_get_usb_type(struct power_supply *supply)
++{
++	union power_supply_propval value;
++	struct power_supply *usb;
++	int type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
++
++	usb = power_supply_get_by_phandle(supply->of_node, "usb-power-supply");
++	if (IS_ERR_OR_NULL(usb))
++		return type;
++
++	if (!power_supply_get_property(usb, POWER_SUPPLY_PROP_ONLINE, &value) &&
++	    value.intval &&
++	    !power_supply_get_property(usb, POWER_SUPPLY_PROP_USB_TYPE, &value)) {
++		switch (value.intval) {
++		case POWER_SUPPLY_USB_TYPE_C:
++		case POWER_SUPPLY_USB_TYPE_PD:
++		case POWER_SUPPLY_USB_TYPE_PD_DRP:
++		case POWER_SUPPLY_USB_TYPE_PD_PPS:
++			type = value.intval;
++			break;
++		}
++	}
++	power_supply_put(usb);
++
++	return type;
++}
++
++static int sc8886_ac_get_property(struct power_supply *supply,
++				  enum power_supply_property property,
++				  union power_supply_propval *value)
++{
++	struct sc8886_monitor *monitor = power_supply_get_drvdata(supply);
++	unsigned int reg;
++	int ret = 0;
++
++	switch (property) {
++	case POWER_SUPPLY_PROP_MANUFACTURER:
++		value->strval = "Southchip Semiconductor";
++		return 0;
++	case POWER_SUPPLY_PROP_USB_TYPE:
++		value->intval = sc8886_get_usb_type(supply);
++		return 0;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		ret = regmap_read(monitor->regmap, SC8886_INPUT_CURRENT_DPM, &reg);
++		if (!ret)
++			value->intval = (FIELD_GET(GENMASK(14, 8), reg) + 1) * 50000;
++		return ret;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
++		ret = regmap_read(monitor->regmap, SC8886_CHARGE_CURRENT, &reg);
++		if (!ret)
++			value->intval = FIELD_GET(GENMASK(12, 6), reg) * 64000;
++		return ret;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		ret = regmap_read(monitor->regmap, SC8886_CHARGE_VOLTAGE, &reg);
++		if (!ret)
++			value->intval = FIELD_GET(GENMASK(15, 4), reg) * 16000;
++		return ret;
++	case POWER_SUPPLY_PROP_VOLTAGE_MIN:
++		ret = regmap_read(monitor->regmap, SC8886_MIN_VSYS, &reg);
++		if (!ret)
++			value->intval = FIELD_GET(GENMASK(13, 8), reg) * 256000;
++		return ret;
++	default:
++		break;
++	}
++
++	mutex_lock(&monitor->lock);
++	switch (property) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		ret = monitor->status_error;
++		value->intval = !!(monitor->status & SC8886_AC_PRESENT);
++		break;
++	case POWER_SUPPLY_PROP_STATUS:
++		ret = monitor->status_error;
++		value->intval = sc8886_status(monitor, false);
++		break;
++	case POWER_SUPPLY_PROP_HEALTH:
++		ret = monitor->status_error;
++		if (monitor->status & SC8886_AC_OVERVOLTAGE)
++			value->intval = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++		else if (monitor->status & SC8886_OVERCURRENT)
++			value->intval = POWER_SUPPLY_HEALTH_OVERCURRENT;
++		else
++			value->intval = POWER_SUPPLY_HEALTH_GOOD;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = sc8886_get_measurement(monitor, property, value);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++	mutex_unlock(&monitor->lock);
++
++	return ret;
++}
++
++static int sc8886_battery_get_property(struct power_supply *supply,
 +				       enum power_supply_property property,
 +				       union power_supply_propval *value)
 +{
 +	struct sc8886_monitor *monitor = power_supply_get_drvdata(supply);
++	int ret = 0;
++
++	mutex_lock(&monitor->lock);
++	switch (property) {
++	case POWER_SUPPLY_PROP_PRESENT:
++		/*
++		 * Do not mark an unsampled pack present: UPower may
++		 * interpret an unreadable capacity attribute as 0%.
++		 */
++		value->intval = !monitor->adc_error;
++		break;
++	case POWER_SUPPLY_PROP_SCOPE:
++		value->intval = POWER_SUPPLY_SCOPE_SYSTEM;
++		break;
++	case POWER_SUPPLY_PROP_STATUS:
++		ret = monitor->status_error;
++		value->intval = sc8886_status(monitor, true);
++		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
++	case POWER_SUPPLY_PROP_CAPACITY:
++		ret = sc8886_get_measurement(monitor, property, value);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++	mutex_unlock(&monitor->lock);
++
++	return ret;
++}
++
++static enum power_supply_property sc8886_ac_props[] = {
++	POWER_SUPPLY_PROP_MANUFACTURER,
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
++	POWER_SUPPLY_PROP_VOLTAGE_MIN,
++	POWER_SUPPLY_PROP_USB_TYPE,
++};
++
++static const enum power_supply_usb_type sc8886_usb_types[] = {
++	POWER_SUPPLY_USB_TYPE_UNKNOWN,
++	POWER_SUPPLY_USB_TYPE_C,
++	POWER_SUPPLY_USB_TYPE_PD,
++	POWER_SUPPLY_USB_TYPE_PD_DRP,
++	POWER_SUPPLY_USB_TYPE_PD_PPS,
++};
++
++static char *sc8886_ac_supplied_to[] = { "sc8886-battery" };
++
++static enum power_supply_property sc8886_battery_props[] = {
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_VOLTAGE_OCV,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_CAPACITY,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_SCOPE,
++};
++
++static const struct power_supply_desc sc8886_ac_desc = {
++	.name = "sc8886-ac",
++	.type = POWER_SUPPLY_TYPE_MAINS,
++	.properties = sc8886_ac_props,
++	.num_properties = ARRAY_SIZE(sc8886_ac_props),
++	.get_property = sc8886_ac_get_property,
++	.usb_types = sc8886_usb_types,
++	.num_usb_types = ARRAY_SIZE(sc8886_usb_types),
++};
++
++static const struct power_supply_desc sc8886_battery_desc = {
++	.name = "sc8886-battery",
++	.type = POWER_SUPPLY_TYPE_BATTERY,
++	.properties = sc8886_battery_props,
++	.num_properties = ARRAY_SIZE(sc8886_battery_props),
++	.get_property = sc8886_battery_get_property,
++};
++
++static void sc8886_monitor_update(struct sc8886_monitor *monitor)
++{
 +	unsigned int status;
 +	int ret;
 +
-+	ret = regmap_read(monitor->regmap, SC8886_CHARGER_STATUS, &status);
-+	if (ret)
-+		return ret;
-+
-+	switch (property) {
-+	case POWER_SUPPLY_PROP_ONLINE:
-+		value->intval = !!(status & SC8886_AC_PRESENT);
-+		return 0;
-+	case POWER_SUPPLY_PROP_STATUS:
-+		if (!(status & SC8886_AC_PRESENT))
-+			value->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-+		else if (status & (SC8886_FAST_CHARGE | SC8886_PRE_CHARGE))
-+			value->intval = POWER_SUPPLY_STATUS_CHARGING;
-+		else
-+			value->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
-+		return 0;
-+	default:
-+		return -EINVAL;
++	ret = regmap_read(monitor->regmap, SC8886_STATUS, &status);
++	monitor->status_error = ret ? -ENODATA : 0;
++	if (!ret) {
++		if ((monitor->status ^ status) & SC8886_AC_PRESENT) {
++			monitor->ocv_next = 0;
++			monitor->ocv_count = 0;
++		}
++		monitor->status = status & SC8886_STATUS_MASK;
++		ret = sc8886_read_battery(monitor);
 +	}
++	monitor->adc_error = ret;
 +}
-+
-+static const struct power_supply_desc sc8886_monitor_desc = {
-+	.name = "sc8886-ac",
-+	.type = POWER_SUPPLY_TYPE_MAINS,
-+	.properties = sc8886_monitor_props,
-+	.num_properties = ARRAY_SIZE(sc8886_monitor_props),
-+	.get_property = sc8886_monitor_get_property,
-+};
 +
 +static void sc8886_monitor_poll(struct work_struct *work)
 +{
 +	struct sc8886_monitor *monitor = container_of(to_delayed_work(work),
 +						      struct sc8886_monitor, poll);
++	bool ac_changed, battery_changed;
++	int status_error, adc_error, capacity, voltage, current_ua, battery_status;
 +	unsigned int status;
 +
-+	if (!regmap_read(monitor->regmap, SC8886_CHARGER_STATUS, &status)) {
-+		status &= SC8886_STATE_MASK;
-+		if (status != monitor->last_state) {
-+			monitor->last_state = status;
-+			power_supply_changed(monitor->supply);
-+		}
-+	}
-+	queue_delayed_work(system_freezable_wq, &monitor->poll, msecs_to_jiffies(2000));
++	mutex_lock(&monitor->lock);
++	status = monitor->status;
++	status_error = monitor->status_error;
++	adc_error = monitor->adc_error;
++	capacity = monitor->capacity;
++	voltage = monitor->voltage;
++	current_ua = monitor->current_ua;
++	battery_status = sc8886_status(monitor, true);
++	sc8886_monitor_update(monitor);
++	ac_changed = status != monitor->status || status_error != monitor->status_error;
++	battery_changed = ac_changed || adc_error != monitor->adc_error ||
++			  capacity != monitor->capacity || voltage != monitor->voltage ||
++			  current_ua != monitor->current_ua || battery_status != sc8886_status(monitor, true);
++	mutex_unlock(&monitor->lock);
++
++	if (ac_changed)
++		power_supply_changed(monitor->ac);
++	if (battery_changed)
++		power_supply_changed(monitor->battery);
++	queue_delayed_work(system_freezable_wq, &monitor->poll, msecs_to_jiffies(SC8886_POLL_MS));
 +}
 +
 +static int sc8886_monitor_probe(struct i2c_client *client)
@@ -136,20 +449,45 @@ index 0000000..f840a53
 +	if (IS_ERR(monitor->regmap))
 +		return PTR_ERR(monitor->regmap);
 +
-+	ret = regmap_read(monitor->regmap, SC8886_CHARGER_STATUS, &status);
++	ret = regmap_read(monitor->regmap, SC8886_STATUS, &status);
 +	if (ret)
 +		return dev_err_probe(dev, ret, "cannot read charger status\n");
-+	monitor->last_state = status & SC8886_STATE_MASK;
++	monitor->status = status & SC8886_STATUS_MASK;
++	monitor->adc_error = -ENODATA;
++	mutex_init(&monitor->lock);
 +
 +	config.drv_data = monitor;
-+	monitor->supply = devm_power_supply_register(dev, &sc8886_monitor_desc, &config);
-+	if (IS_ERR(monitor->supply))
-+		return PTR_ERR(monitor->supply);
++	config.supplied_to = sc8886_ac_supplied_to;
++	config.num_supplicants = ARRAY_SIZE(sc8886_ac_supplied_to);
++	monitor->ac = devm_power_supply_register(dev, &sc8886_ac_desc, &config);
++	if (IS_ERR(monitor->ac))
++		return PTR_ERR(monitor->ac);
++
++	ret = power_supply_get_battery_info(monitor->ac, &monitor->info);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read battery profile\n");
++	if (!monitor->info->ocv_table[0] || monitor->info->ocv_table_size[0] < 2 ||
++	    monitor->info->factory_internal_resistance_uohm <= 0 ||
++	    monitor->info->constant_charge_voltage_max_uv <= 0)
++		return dev_err_probe(dev, -EINVAL, "incomplete battery profile\n");
++
++	mutex_lock(&monitor->lock);
++	monitor->adc_error = sc8886_read_battery(monitor);
++	mutex_unlock(&monitor->lock);
++	if (monitor->adc_error)
++		dev_warn(dev, "initial battery ADC sample unavailable: %d\n", monitor->adc_error);
++
++	config.of_node = NULL;
++	config.supplied_to = NULL;
++	config.num_supplicants = 0;
++	monitor->battery = devm_power_supply_register(dev, &sc8886_battery_desc, &config);
++	if (IS_ERR(monitor->battery))
++		return PTR_ERR(monitor->battery);
 +
 +	ret = devm_delayed_work_autocancel(dev, &monitor->poll, sc8886_monitor_poll);
 +	if (ret)
 +		return ret;
-+	queue_delayed_work(system_freezable_wq, &monitor->poll, msecs_to_jiffies(2000));
++	queue_delayed_work(system_freezable_wq, &monitor->poll, msecs_to_jiffies(SC8886_POLL_MS));
 +	return 0;
 +}
 +
@@ -168,5 +506,5 @@ index 0000000..f840a53
 +};
 +module_i2c_driver(sc8886_monitor_driver);
 +
-+MODULE_DESCRIPTION("Sunniwell Z96A SC8886S charge status monitor");
++MODULE_DESCRIPTION("Sunniwell Z96A SC8886S power telemetry");
 +MODULE_LICENSE("GPL");

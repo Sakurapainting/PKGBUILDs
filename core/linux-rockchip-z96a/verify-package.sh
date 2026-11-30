@@ -221,10 +221,28 @@ rk809_codec=$(fdtget -t s "$dtb" /__symbols__ rk809_codec)
 [[ "$(fdtget -t u "$dtb" /pdm@fe440000 rockchip,path-map)" == '1 3 0 2' ]]
 [[ "$(fdtget -t s "$dtb" /pdm@fe440000 status)" == okay ]]
 [[ "$(fdtget -t s "$dtb" /leds/led-power default-state)" == on ]]
-[[ "$(fdtget -t s "$dtb" /i2c@fdd40000/charger@6b compatible)" == sunniwell,z96a-sc8886s-monitor ]]
-[[ "$(fdtget -t x "$dtb" /i2c@fdd40000/charger@6b reg)" == 6b ]]
+charger=/i2c@fdd40000/charger@6b
+[[ "$(fdtget -t s "$dtb" "$charger" compatible)" == sunniwell,z96a-sc8886s-monitor ]]
+[[ "$(fdtget -t x "$dtb" "$charger" reg)" == 6b ]]
+[[ "$(fdtget -t x "$dtb" "$charger" monitored-battery)" == "$(dtb_phandle battery)" ]]
+[[ "$(fdtget -t x "$dtb" "$charger" usb-power-supply)" == "$(dtb_phandle husb311)" ]]
+[[ "$(fdtget -t s "$dtb" /battery compatible)" == simple-battery ]]
+[[ "$(fdtget -t u "$dtb" /battery factory-internal-resistance-micro-ohms)" == 150000 ]]
+[[ "$(fdtget -t u "$dtb" /battery constant-charge-voltage-max-microvolt)" == 8404000 ]]
+[[ "$(fdtget -t u "$dtb" /battery ocv-capacity-celsius)" == 20 ]]
+read -r -a ocv <<<"$(fdtget -t u "$dtb" /battery ocv-capacity-table-0)"
+[[ "${#ocv[@]}" -eq 42 ]]
+[[ "${ocv[0]} ${ocv[40]}" == '8362000 6600000' ]]
+for ((i = 0; i < ${#ocv[@]}; i += 2)); do
+  (( ocv[i + 1] == 100 - i * 5 / 2 ))
+  (( i == 0 || ocv[i] < ocv[i - 2] ))
+done
 [[ "$(fdtget -t x "$dtb" /battery-thermistor io-channels)" == "$(dtb_phandle saradc) 4" ]]
 [[ "$(fdtget -t x "$dtb" /thermal-zones/battery-thermal thermal-sensors)" == "$(dtb_phandle battery_thermistor)" ]]
+battery_trip=/thermal-zones/battery-thermal/trips/battery-alert
+[[ "$(fdtget -t u "$dtb" "$battery_trip" temperature)" == 60000 ]]
+[[ "$(fdtget -t u "$dtb" "$battery_trip" hysteresis)" == 2000 ]]
+[[ "$(fdtget -t s "$dtb" "$battery_trip" type)" == passive ]]
 temperature_table=$(fdtget -t i "$dtb" /battery-thermistor temperature-lookup-table)
 read -r -a ntc <<<"$temperature_table"
 [[ "${#ntc[@]}" -eq 162 ]]

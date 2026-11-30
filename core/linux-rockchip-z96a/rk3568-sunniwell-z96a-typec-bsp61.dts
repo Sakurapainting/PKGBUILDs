@@ -89,6 +89,28 @@
 		};
 	};
 
+	/* Jun Yan's Z96A pack profile for telemetry; not a charging configuration. */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <5125000>;
+		constant-charge-voltage-max-microvolt = <8404000>;
+		factory-internal-resistance-micro-ohms = <150000>;
+		voltage-max-design-microvolt = <8404000>;
+		voltage-min-design-microvolt = <6600000>;
+		ocv-capacity-celsius = <20>;
+		ocv-capacity-table-0 = <8362000 100>, <8158000 95>,
+				      <8030000 90>, <7918000 85>,
+				      <7812000 80>, <7714000 75>,
+				      <7618000 70>, <7532000 65>,
+				      <7448000 60>, <7364000 55>,
+				      <7292000 50>, <7250000 45>,
+				      <7218000 40>, <7190000 35>,
+				      <7162000 30>, <7122000 25>,
+				      <7064000 20>, <7000000 15>,
+				      <6922000 10>, <6840000 5>,
+				      <6600000 0>;
+	};
+
 	battery_thermistor: battery-thermistor {
 		compatible = "generic-adc-thermal";
 		#thermal-sensor-cells = <0>;
@@ -140,6 +162,14 @@
 		polling-delay-passive = <0>;
 		polling-delay = <0>;
 		thermal-sensors = <&battery_thermistor>;
+
+		trips {
+			battery-alert {
+				temperature = <60000>;
+				hysteresis = <2000>;
+				type = "passive";
+			};
+		};
 	};
 };
 
@@ -188,6 +218,8 @@
 	charger@6b {
 		compatible = "sunniwell,z96a-sc8886s-monitor";
 		reg = <0x6b>;
+		monitored-battery = <&battery>;
+		usb-power-supply = <&husb311>;
 	};
 };
 
