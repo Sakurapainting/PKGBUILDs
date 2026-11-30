@@ -19,6 +19,7 @@ def main(driver):
     parameters = section(source, "static atomic_t trial_claimed", "enum sc8886_trial_state")
     assert "static bool charge_trial;" in parameters
     assert "module_param(charge_trial, bool, 0444);" in parameters
+    assert "module_param(charge_trial_seconds, uint, 0444);" in parameters
     prefix = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -30,6 +31,8 @@ def main(driver):
 #define msecs_to_jiffies(n) (n)
 #define time_after_eq(a,b) ((a) >= (b))
 #define ATOMIC_INIT(n) (n)
+#define module_param(...)
+#define MODULE_PARM_DESC(...)
 #define dev_info(...) ((void)0)
 #define dev_err(...) ((void)0)
 typedef int atomic_t;
@@ -38,13 +41,14 @@ struct device { int unused; };
 struct iio_channel { int unused; };
 struct power_supply_battery_info { int constant_charge_voltage_max_uv; };
 static int ntc_mv, bad_reg, bad_write;
-static unsigned long jiffies;
+static unsigned long jiffies, read_delay_ms;
 static bool z96a, fail_ntc, wrong_wdt;
 static int nr_writes;
-static unsigned int history[32];
+static unsigned int history[256];
 struct regmap { unsigned int regs[256]; };
 static int regmap_read(struct regmap *m, unsigned int reg, unsigned int *v) {
     if ((int)reg == bad_reg) return -5;
+    jiffies += read_delay_ms;
     *v = m->regs[reg];
     return 0;
 }
@@ -67,7 +71,7 @@ static int iio_read_channel_processed(struct iio_channel *ntc, int *v) {
     decls = "\n".join(line for line in source.splitlines() if re.match(
         r"\s*(struct (regmap|device|iio_channel|power_supply_battery_info) \*|"
         r"(?:enum sc8886_trial_state )trial;|(?:unsigned |int )(?:int |long )?"
-        r"(?:trial_samples|trial_end|raw_status|status|status_error|adc_error|input_adc_error|"
+        r"(?:trial_samples|trial_start|trial_end|raw_status|status|status_error|adc_error|input_adc_error|"
         r"input_voltage_uv|input_current_ua|voltage|current_ua);)", line
     ) and line.startswith("\t") and not line.startswith("\t\t"))
     # Declare only the driver's own members, not unrelated function-local variables.
@@ -82,14 +86,14 @@ static struct sc8886_monitor m;
 static void setup(void) {
     memset(&map, 0, sizeof(map));
     memset(&m, 0, sizeof(m));
-    m.trial = SC8886_TRIAL_PENDING;
+    m.trial = sc8886_trial_requested() ? SC8886_TRIAL_PENDING : SC8886_TRIAL_OFF;
     m.regmap = &map; m.info = &info;
     m.status = m.raw_status = SC8886_AC_PRESENT;
     m.input_voltage_uv = 15040000; m.input_current_ua = 400000; m.voltage = 6400000;
     map.regs[SC8886_CHIP_ID] = SC8886S_EXPECTED_ID;
     map.regs[SC8886_CHARGE_OPTION0] = SC8886_REQUIRED_OPTIONS | BIT(14) | BIT(7);
     map.regs[SC8886_CHARGE_VOLTAGE] = 8400;
-    trial_claimed = 0; jiffies = 0; ntc_mv = 850; nr_writes = 0;
+    trial_claimed = 0; jiffies = read_delay_ms = 0; ntc_mv = 850; nr_writes = 0;
     bad_reg = bad_write = -1; fail_ntc = wrong_wdt = false;
 }
 static void start(void) {
@@ -111,13 +115,26 @@ static void stopped(void) {
     sc8886_trial_poll(&m); assert(nr_writes == writes);
 }
 int main(void) {
-    assert(!charge_trial && sc8886_writeable_reg(NULL, SC8886_ADC_OPTION));
+    assert(!charge_trial && charge_trial_seconds == 20 && sc8886_writeable_reg(NULL, SC8886_ADC_OPTION));
     assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
+    z96a = true; charge_trial_seconds = 120;
+    assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
+    setup(); start(); assert(!nr_writes && m.trial == SC8886_TRIAL_OFF);
+    z96a = false; charge_trial_seconds = 20;
     charge_trial = true;
     assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
+    setup(); start(); assert(!nr_writes && m.trial == SC8886_TRIAL_OFF);
     z96a = true;
     assert(sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
     assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_VOLTAGE));
+    for (unsigned int i = 0; i <= 121; i++) {
+        if (i == 20 || i == 120) continue;
+        charge_trial_seconds = i;
+        assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_CURRENT));
+        assert(!sc8886_writeable_reg(NULL, SC8886_CHARGE_OPTION0));
+        setup(); start(); assert(!nr_writes && m.trial == SC8886_TRIAL_OFF);
+    }
+    charge_trial_seconds = 20;
     setup(); m.trial = SC8886_TRIAL_OFF; start(); assert(!nr_writes);
     setup(); ntc_mv = 662; blocked();
     setup(); ntc_mv = 1197; blocked();
@@ -135,6 +152,7 @@ int main(void) {
     setup(); trial_claimed = 1; blocked();
     setup(); wrong_wdt = true; start(); assert(nr_writes == 1 && m.trial == SC8886_TRIAL_DONE);
     setup(); running(); sc8886_trial_poll(&m); assert(nr_writes == 3 && history[1] == history[2]);
+    assert(m.trial_end - m.trial_start == 20000);
     jiffies = m.trial_end; stopped();
     setup(); running(); m.status = 0; stopped();
     setup(); running(); bad_reg = SC8886_CHARGE_OPTION0; stopped();
@@ -146,15 +164,30 @@ int main(void) {
     setup(); running(); bad_write = SC8886_CHARGE_CURRENT; m.status = 0; sc8886_trial_poll(&m);
     assert(m.trial == SC8886_TRIAL_DONE && (map.regs[0] & SC8886_WDT_MASK) == SC8886_WDT_5S);
     assert(nr_writes == 3); sc8886_trial_poll(&m); assert(nr_writes == 3);
-    puts("SC8886S trial guards, watchdog, expiry and stop tests passed");
+    charge_trial_seconds = 120;
+    setup(); running(); assert(m.trial_end - m.trial_start == 120000);
+    m.current_ua = 128000;
+    for (; jiffies < m.trial_end; jiffies += 1000) {
+        sc8886_trial_poll(&m);
+        assert(m.trial == SC8886_TRIAL_ACTIVE && history[nr_writes - 1] == history[1]);
+    }
+    assert(nr_writes == 121);
+    stopped(); assert(nr_writes == 122);
+    setup(); running();
+    jiffies = m.trial_start + 4999; sc8886_trial_poll(&m); assert(nr_writes == 3);
+    jiffies++; stopped(); assert(nr_writes == 4);
+    setup(); running(); m.current_ua = 128000; jiffies = m.trial_end - 2; read_delay_ms = 1;
+    stopped(); assert(nr_writes == 3); /* No refresh when reads cross the deadline. */
+    setup(); running(); m.current_ua = 128000; jiffies = m.trial_start + 60000;
+    m.input_current_ua = 550000; stopped(); assert(nr_writes == 3);
+    puts("SC8886S charge guards, watchdog, 20/120 s expiry and stop tests passed");
 }
 '''
     enum = section(source, "enum sc8886_trial_state {", "struct sc8886_monitor {")
     model = f"struct sc8886_monitor {{\n{decls}\n}};\n"
-    opts = "static atomic_t trial_claimed;\nstatic bool charge_trial;\n"
     with tempfile.TemporaryDirectory() as work:
         test = Path(work) / "test.c"
-        test.write_text(prefix + defines + opts + enum + model + transfer + logic + checks)
+        test.write_text(prefix + defines + parameters + enum + model + transfer + logic + checks)
         binary = Path(work) / "test"
         subprocess.run([os.environ.get("CC", "cc"), "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-parameter", "-std=c11", str(test), "-o", str(binary)], check=True)

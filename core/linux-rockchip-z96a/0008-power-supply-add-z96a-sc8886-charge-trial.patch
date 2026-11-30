@@ -17,7 +17,7 @@ index a62d4ec..7c13174 100644
  config CHARGER_BQ25890
  	tristate "TI BQ25890 battery charger driver"
 diff --git a/drivers/power/supply/z96a_sc8886_monitor.c b/drivers/power/supply/z96a_sc8886_monitor.c
-index 2284cf4..1df2c57 100644
+index 2284cf4..2023bca 100644
 --- a/drivers/power/supply/z96a_sc8886_monitor.c
 +++ b/drivers/power/supply/z96a_sc8886_monitor.c
 @@ -1,15 +1,20 @@
@@ -50,7 +50,7 @@ index 2284cf4..1df2c57 100644
  #define SC8886_ADC_OPTION		0x3a
  
  #define SC8886_AC_PRESENT		BIT(15)
-@@ -38,8 +45,39 @@
+@@ -38,8 +45,57 @@
  #define SC8886_FULL_HYST_UV		38000
  #define SC8886_POLL_MS			2000
  
@@ -65,12 +65,29 @@ index 2284cf4..1df2c57 100644
 +#define SC8886_TRIAL_CURRENT		(2 << 6) /* 128 mA */
 +#define SC8886_TRIAL_MAX_SAMPLES	3
 +#define SC8886_TRIAL_POLL_MS		1000
-+#define SC8886_TRIAL_DURATION_MS	20000
++#define SC8886_TRIAL_SHORT_S		20
++#define SC8886_TRIAL_LONG_S		120
++#define SC8886_TRIAL_SETTLE_MS		5000
 +
 +static atomic_t trial_claimed = ATOMIC_INIT(0);
 +static bool charge_trial;
 +module_param(charge_trial, bool, 0444);
 +MODULE_PARM_DESC(charge_trial, "Opt in at boot to one short Z96A charge test (default off)");
++static unsigned int charge_trial_seconds = SC8886_TRIAL_SHORT_S;
++module_param(charge_trial_seconds, uint, 0444);
++MODULE_PARM_DESC(charge_trial_seconds, "Z96A charge test duration: 20 or 120 seconds (default 20)");
++
++static bool sc8886_trial_duration_valid(void)
++{
++	return charge_trial_seconds == SC8886_TRIAL_SHORT_S ||
++	       charge_trial_seconds == SC8886_TRIAL_LONG_S;
++}
++
++static bool sc8886_trial_requested(void)
++{
++	return charge_trial && sc8886_trial_duration_valid() &&
++	       of_machine_is_compatible("sunniwell,z96a-typec");
++}
 +
 +enum sc8886_trial_state {
 +	SC8886_TRIAL_OFF,
@@ -85,23 +102,24 @@ index 2284cf4..1df2c57 100644
 +	struct iio_channel *ntc;
 +	enum sc8886_trial_state trial;
 +	unsigned int trial_samples;
++	unsigned long trial_start;
 +	unsigned long trial_end;
 +	unsigned int raw_status;
  	struct power_supply *ac;
  	struct power_supply *battery;
  	struct power_supply_battery_info *info;
-@@ -62,7 +100,9 @@ struct sc8886_monitor {
+@@ -62,7 +118,9 @@ struct sc8886_monitor {
  
  static bool sc8886_writeable_reg(struct device *dev, unsigned int reg)
  {
 -	return reg == SC8886_ADC_OPTION;
 +	return reg == SC8886_ADC_OPTION ||
-+	       (charge_trial && of_machine_is_compatible("sunniwell,z96a-typec") &&
++	       (sc8886_trial_requested() &&
 +		(reg == SC8886_CHARGE_OPTION0 || reg == SC8886_CHARGE_CURRENT));
  }
  
  static const struct regmap_config sc8886_monitor_regmap = {
-@@ -255,7 +295,7 @@ static int sc8886_ac_get_property(struct power_supply *supply,
+@@ -255,7 +313,7 @@ static int sc8886_ac_get_property(struct power_supply *supply,
  	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
  		ret = regmap_read(monitor->regmap, SC8886_CHARGE_VOLTAGE, &reg);
  		if (!ret)
@@ -110,7 +128,7 @@ index 2284cf4..1df2c57 100644
  		return ret;
  	case POWER_SUPPLY_PROP_VOLTAGE_MIN:
  		ret = regmap_read(monitor->regmap, SC8886_MIN_VSYS, &reg);
-@@ -404,6 +444,7 @@ static void sc8886_monitor_update(struct sc8886_monitor *monitor)
+@@ -404,6 +462,7 @@ static void sc8886_monitor_update(struct sc8886_monitor *monitor)
  			monitor->ocv_next = 0;
  			monitor->ocv_count = 0;
  		}
@@ -118,7 +136,7 @@ index 2284cf4..1df2c57 100644
  		monitor->status = status & SC8886_STATUS_MASK;
  		ret = sc8886_convert(monitor);
  	}
-@@ -416,13 +457,143 @@ static void sc8886_monitor_update(struct sc8886_monitor *monitor)
+@@ -416,13 +475,156 @@ static void sc8886_monitor_update(struct sc8886_monitor *monitor)
  	monitor->input_adc_error = sc8886_read_input(monitor);
  }
  
@@ -213,12 +231,25 @@ index 2284cf4..1df2c57 100644
 +			sc8886_trial_stop(monitor, "5 s watchdog did not verify");
 +			return;
 +		}
-+		monitor->trial_end = jiffies + msecs_to_jiffies(SC8886_TRIAL_DURATION_MS);
++		monitor->trial_start = jiffies;
++		monitor->trial_end = monitor->trial_start + msecs_to_jiffies(charge_trial_seconds * 1000);
 +		monitor->trial = SC8886_TRIAL_ACTIVE;
-+		dev_info(monitor->dev, "charge trial: 128 mA for up to 20 s; 5 s watchdog\n");
++		dev_info(monitor->dev, "charge trial: 128 mA for up to %u s; 5 s watchdog\n",
++			 charge_trial_seconds);
 +	} else if (current_setting != SC8886_TRIAL_CURRENT ||
 +		   (option & SC8886_WDT_MASK) != SC8886_WDT_5S) {
 +		sc8886_trial_stop(monitor, "setting changed or watchdog expired; not retrying");
++		return;
++	}
++	/* Do not renew after the limit even if the register reads took time. */
++	if (time_after_eq(jiffies, monitor->trial_end)) {
++		sc8886_trial_stop(monitor, "time limit");
++		return;
++	}
++	/* Allow the ADC to settle, then require evidence of charging in the longer test. */
++	if (charge_trial_seconds == SC8886_TRIAL_LONG_S && monitor->current_ua <= 0 &&
++	    time_after_eq(jiffies, monitor->trial_start + msecs_to_jiffies(SC8886_TRIAL_SETTLE_MS))) {
++		sc8886_trial_stop(monitor, "battery charge current missing; not retrying");
 +		return;
 +	}
 +
@@ -263,7 +294,7 @@ index 2284cf4..1df2c57 100644
  
  	mutex_lock(&monitor->lock);
  	status = monitor->status;
-@@ -434,6 +605,9 @@ static void sc8886_monitor_poll(struct work_struct *work)
+@@ -434,6 +636,9 @@ static void sc8886_monitor_poll(struct work_struct *work)
  	current_ua = monitor->current_ua;
  	battery_status = sc8886_status(monitor, true);
  	sc8886_monitor_update(monitor);
@@ -273,7 +304,7 @@ index 2284cf4..1df2c57 100644
  	ac_changed = status != monitor->status || status_error != monitor->status_error;
  	battery_changed = ac_changed || adc_error != monitor->adc_error ||
  			  capacity != monitor->capacity || voltage != monitor->voltage ||
-@@ -445,7 +619,7 @@ static void sc8886_monitor_poll(struct work_struct *work)
+@@ -445,7 +650,7 @@ static void sc8886_monitor_poll(struct work_struct *work)
  		power_supply_changed(monitor->ac);
  	if (battery_changed)
  		power_supply_changed(monitor->battery);
@@ -282,13 +313,13 @@ index 2284cf4..1df2c57 100644
  }
  
  static int sc8886_monitor_probe(struct i2c_client *client)
-@@ -460,6 +634,20 @@ static int sc8886_monitor_probe(struct i2c_client *client)
+@@ -460,6 +665,22 @@ static int sc8886_monitor_probe(struct i2c_client *client)
  	if (!monitor)
  		return -ENOMEM;
  
 +	monitor->dev = dev;
 +	i2c_set_clientdata(client, monitor);
-+	if (charge_trial && of_machine_is_compatible("sunniwell,z96a-typec")) {
++	if (sc8886_trial_requested()) {
 +		monitor->ntc = devm_iio_channel_get(dev, "battery-ntc");
 +		if (IS_ERR(monitor->ntc)) {
 +			ret = PTR_ERR(monitor->ntc);
@@ -298,12 +329,14 @@ index 2284cf4..1df2c57 100644
 +		} else {
 +			monitor->trial = SC8886_TRIAL_PENDING;
 +		}
++	} else if (charge_trial && !sc8886_trial_duration_valid()) {
++		dev_warn(dev, "charge trial unavailable: duration must be 20 or 120 seconds\n");
 +	}
 +
  	monitor->regmap = devm_regmap_init_i2c(client, &sc8886_monitor_regmap);
  	if (IS_ERR(monitor->regmap))
  		return PTR_ERR(monitor->regmap);
-@@ -500,6 +688,11 @@ static int sc8886_monitor_probe(struct i2c_client *client)
+@@ -500,6 +721,11 @@ static int sc8886_monitor_probe(struct i2c_client *client)
  	if (IS_ERR(monitor->battery))
  		return PTR_ERR(monitor->battery);
  
@@ -315,7 +348,7 @@ index 2284cf4..1df2c57 100644
  	ret = devm_delayed_work_autocancel(dev, &monitor->poll, sc8886_monitor_poll);
  	if (ret)
  		return ret;
-@@ -517,8 +710,10 @@ static struct i2c_driver sc8886_monitor_driver = {
+@@ -517,8 +743,10 @@ static struct i2c_driver sc8886_monitor_driver = {
  	.driver = {
  		.name = "z96a-sc8886-monitor",
  		.of_match_table = sc8886_monitor_of_match,

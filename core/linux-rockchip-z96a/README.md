@@ -56,8 +56,19 @@ then requests 128 mA for about 20 seconds. The 5 s watchdog is verified before
 applying current and is not turned off. A fault, missed telemetry, disconnect,
 suspend, reboot, or expiry disarms the test with no automatic restart. The mode
 never writes the input current limit, battery voltage limit or USB-PD policy.
-The driver/DT and simulated safety paths are verified in CI; actual charging
-and its LED/status still require hardware validation.
+The 20 s test was validated on one Type-C Z96A: battery ADC read 128 mA,
+returned to zero after timeout, and the red Linux LED output followed the
+charging state. This did not validate a full charge cycle or the physical LED.
+
+Release `6.1.172-20` adds a second, explicitly selected 120 s diagnostic. The
+same temporary boot argument is required **in addition to**
+`z96a_sc8886_monitor.charge_trial_seconds=120`; omitting the duration still
+selects 20 s, and other numeric durations suppress the trial. A duration alone
+does not arm charging. The current, watchdog, voltage, thermal and input
+limits remain the same. After a 5 s ADC settling period, the 120 s test also
+stops if measured battery current is not positive. Do not run it unattended or
+add either argument to a regular boot entry or release image. CI simulates
+both timeouts and guard failures; the 120 s path still needs board validation.
 
 - `sc8886-ac` reports external power, charging state, fault status, and the
   chip's current and voltage limits. `online=1` is compatible with `Not charging`.
